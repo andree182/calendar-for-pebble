@@ -32,7 +32,8 @@ function hex6(n) {
 
 // settings: { icsUrls: [string], weekStart: 1=Monday|0=Sunday, accentColor: 0xRRGGBB }
 // lastSync: { count: Number, nextTitle: string, nextDate: string } | null
-function buildConfigPage(settings, lastSync) {
+// pluginInfo: { available: bool, hasData: bool, error: string, calendars: [string] } | null
+function buildConfigPage(settings, lastSync, pluginInfo) {
   settings = settings || {};
   var urls = (settings.icsUrls && settings.icsUrls.length) ? settings.icsUrls : [''];
   var monSel = settings.weekStart === 0 ? '' : ' selected';
@@ -56,6 +57,26 @@ function buildConfigPage(settings, lastSync) {
               (lastSync.count === 1 ? '' : 's') + ', next: ' + next;
   } else {
     preview = 'Not synced yet. Add a calendar URL and Save, then reopen to see your last sync here.';
+  }
+
+  var pluginNotice;
+  if (pluginInfo && pluginInfo.available) {
+    var count = pluginInfo.calendars ? pluginInfo.calendars.length : 0;
+    var source = pluginInfo.sourceName ? esc(pluginInfo.sourceName) : 'Pebble calendar';
+    if (count > 0) {
+      pluginNotice = '<b>' + source + '</b>: using ' + count + ' calendar' +
+        (count === 1 ? '' : 's') + ' (' + esc(pluginInfo.calendars.join(', ')) + ')';
+    } else if (pluginInfo.hasData) {
+      pluginNotice = '<b>' + source + '</b>: connected, but it is not serving any calendars right now.';
+    } else {
+      pluginNotice = 'Pebble calendar: <b>not responding</b>' +
+        (pluginInfo.error ? ' (' + esc(pluginInfo.error) + ')' : '') +
+        '. Check Calendar permissions in the Pebble app, or install Calendar Enhanced + iCal.';
+    }
+  } else {
+    pluginNotice = 'Tip: this phone\'s Pebble app has no calendar source bridge. ' +
+      'With Pebble app 2.0+, the built-in Calendar is used automatically, and any installed ' +
+      'calendar plugin (such as <b>Calendar Enhanced + iCal</b>) can be preferred instead.';
   }
 
   var rows = '';
@@ -83,6 +104,7 @@ function buildConfigPage(settings, lastSync) {
     '.actions{display:flex;gap:10px;margin-top:24px}.actions button{flex:1;padding:14px;font-size:16px;' +
     'border:0;border-radius:6px;color:#fff}.save{background:#0aacf0}.cancel{background:#999}</style></head><body>' +
     '<h1>Calendar</h1>' +
+    '<div class="preview">' + pluginNotice + '</div>' +
     '<div class="preview">' + preview + '</div>' +
     '<label>iCloud / ICS calendar URLs</label>' +
     '<div id="cals">' + rows + '</div>' +

@@ -25,6 +25,25 @@ assert((html2.match(rowRe) || []).length === 1, 'no URLs -> one empty row');
 assert(/Not synced yet/.test(html2), 'shows not-synced message');
 assert(/<option value="1" selected>Monday/.test(html2), 'defaults to Monday selected');
 
+// Plugin notice: active plugin with calendars.
+var htmlPlugin = cfg.buildConfigPage({ icsUrls: [] }, null,
+  { available: true, hasData: true, error: '', calendars: ['Work', 'Holiday'] });
+assert(htmlPlugin.indexOf('using 2 calendars') >= 0 && htmlPlugin.indexOf('Work, Holiday') >= 0,
+       'shows plugin calendar count and names');
+
+// Plugin notice: built-in Calendar fallback is named.
+var htmlBuiltIn = cfg.buildConfigPage({ icsUrls: [] }, null,
+  { available: true, hasData: true, error: '', calendars: ['Phone'], sourceName: 'Built-in Calendar', builtIn: true });
+assert(htmlBuiltIn.indexOf('Built-in Calendar') >= 0 && htmlBuiltIn.indexOf('using 1 calendar') >= 0,
+       'names the built-in Calendar source');
+
+// Plugin notice: suggests the standard interface / plugin when no bridge.
+var htmlNoPlugin = cfg.buildConfigPage({ icsUrls: [] }, null,
+  { available: false, hasData: false, error: '', calendars: [] });
+assert(htmlNoPlugin.indexOf('Calendar Enhanced + iCal') >= 0 &&
+       htmlNoPlugin.indexOf('built-in Calendar') >= 0,
+       'mentions the built-in Calendar and plugin suggestion');
+
 // Escapes hostile next-event title.
 var html3 = cfg.buildConfigPage({ icsUrls: [] }, { count: 1, nextTitle: '<script>x</script>', nextDate: '' });
 assert(html3.indexOf('<script>x</script>') < 0 && html3.indexOf('&lt;script&gt;') >= 0,

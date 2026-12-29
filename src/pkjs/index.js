@@ -16,6 +16,7 @@
 var ics = require('./ics');
 var config = require('./config');
 var gcal = require('./gcal');
+var plugin = require('./plugin');
 
 // Embedded dev fallback (used only when no calendars are configured).
 var SAMPLE_ICS = [
@@ -83,7 +84,22 @@ function truncateUtf8(s, maxBytes) {
 }
 var ADJ_HORIZON_DAYS = 365; // how far to look for the next/prev non-empty day
 
-var cachedEvents = null;    // parsed VEVENTs, merged across all feeds
+// The Pebble app's built-in Calendar plugin, read through the standard
+// calendar/event source when no preferred plugin answers.
+var BUILT_IN_CALENDAR_UUID = '00000000-0000-0000-0001-000000000004';
+
+var icsEvents = null;       // parsed VEVENTs from the configured ICS feeds
+var pluginEvents = [];      // events from the Pebble calendar/event source
+var cachedEvents = [];      // merged ICS + plugin events, what the watch is sent
+var sourcesStarted = false;
+var pluginAvailable = false; // Pebble.subscribeToSource exists on this phone
+var pluginHasData = false;
+var pluginLastError = '';
+var sourceUuid = '';        // uuid of the source that answered last
+var sourceGeneration = 0;   // ignore callbacks from a replaced subscription
+var icsLoading = false;
+var icsWaiters = [];
+var lastView = null;        // { year, month } last requested by the watch
 
 // --- settings access -------------------------------------------------------
 
@@ -133,8 +149,7 @@ function getLastSync() {
 function fetchAll(done) {
   var urls = getIcsUrls();
   if (!urls.length) {
-    console.log('No calendars configured; using embedded SAMPLE_ICS.');
-    done([{ url: '(sample)', text: SAMPLE_ICS }], true);
+    done([], false);
     return;
   }
   var results = [], remaining = urls.length, anyOk = false;
@@ -159,12 +174,44 @@ function fetchAll(done) {
   });
 }
 
-// Fetch + parse + merge all feeds into cachedEvents. sendCard controls whether
-// the on-watch confirmation card fires (only true after a config save).
-function loadEvents(callback, sendCard) {
+// Rebuild the merged event list from the ICS feeds and the phone plugin.
+// Same title + same start + same all-day flag counts once, so a feed that the
+// plugin also serves does not double up.
+function rebuildEvents() {
+  var all = (icsEvents || []).concat(pluginEvents || []);
+  var seen = {};
+  cachedEvents = [];
+  for (var i = 0; i < all.length; i++) {
+    var e = all[i];
+    var key = (e.allDay ? 'D' : 'T') + '|' + e.start.getTime() + '|' + (e.title || '');
+    if (seen[key]) continue;
+    seen[key] = true;
+    cachedEvents.push(e);
+  }
+}
+
+function flushIcsWaiters(err) {
+  var waiters = icsWaiters;
+  icsWaiters = [];
+  for (var i = 0; i < waiters.length; i++) waiters[i](err);
+}
+
+// Fetch + parse all configured ICS feeds into icsEvents, then merge with the
+// plugin events. Concurrent callers share one in-flight fetch.
+function loadIcsEvents(callback) {
+  if (callback) icsWaiters.push(callback);
+  if (icsLoading) return;
   var configured = getIcsUrls().length;
+  if (!configured) {
+    icsEvents = [];
+    rebuildEvents();
+    flushIcsWaiters(null);
+    return;
+  }
+  icsLoading = true;
   fetchAll(function (results, anyOk) {
-    if (configured && !anyOk) { callback('All calendar feeds failed'); return; }
+    icsLoading = false;
+    if (!anyOk) { flushIcsWaiters('All calendar feeds failed'); return; }
     var merged = [];
     results.forEach(function (r) {
       try {
@@ -174,11 +221,91 @@ function loadEvents(callback, sendCard) {
         console.log('Parse failed [' + r.url + ']: ' + e.message);
       }
     });
-    cachedEvents = merged;
+    icsEvents = merged;
+    rebuildEvents();
     console.log('Parsed ' + merged.length + ' VEVENT(s) from ' + results.length + ' feed(s).');
-    updateLastSync(sendCard);
-    callback(null);
+    updateLastSync(false);
+    flushIcsWaiters(null);
   });
+}
+
+// Subscribe to calendar/event. With no plugin uuid this asks for the phone's
+// preferred calendar source (an installed plugin, or the built-in Calendar).
+// A failed preferred source falls back to the built-in Calendar plugin.
+function subscribeCalendarSource(pluginUuid) {
+  var generation = ++sourceGeneration;
+  var request = {
+    category: 'calendar',
+    item: 'event',
+    properties: ['name', 'starts_at', 'ends_at', 'all_day', 'calendar'],
+    limit: 200,
+    onData: function (envelope) {
+      if (generation !== sourceGeneration) return;
+      sourceUuid = (envelope && envelope.pluginUuid) || pluginUuid || '';
+      pluginEvents = plugin.instancesToEvents(envelope);
+      pluginHasData = true;
+      pluginLastError = '';
+      rebuildEvents();
+      console.log('Calendar source update (' + sourceUuid + '): ' +
+                  pluginEvents.length + ' event(s).');
+      updateLastSync(false);
+      if (lastView) sendMonthSummary(lastView.year, lastView.month);
+    },
+    onError: function (err) {
+      if (generation !== sourceGeneration) return;
+      var code = (err && err.code) ? err.code : String(err);
+      console.log('Calendar source error' + (pluginUuid ? ' [' + pluginUuid + ']' : '') +
+                  ': ' + code);
+      if (!pluginUuid) {
+        console.log('Preferred calendar source failed; falling back to built-in Calendar.');
+        subscribeCalendarSource(BUILT_IN_CALENDAR_UUID);
+        return;
+      }
+      pluginLastError = code;
+      pluginEvents = [];
+      rebuildEvents();
+      if (lastView) sendMonthSummary(lastView.year, lastView.month);
+    }
+  };
+  if (pluginUuid) request.plugin = pluginUuid;
+  try {
+    Pebble.subscribeToSource(request);
+    console.log('Subscribed to calendar/event' + (pluginUuid ? ' [' + pluginUuid + ']' : '') + '.');
+  } catch (e) {
+    console.log('Calendar source subscribe failed: ' + e.message);
+    if (!pluginUuid) subscribeCalendarSource(BUILT_IN_CALENDAR_UUID);
+  }
+}
+
+// Subscribe to the phone's preferred calendar source. Returns true when the
+// phone exposes the plugin/source bridge (Pebble app 2.0+).
+function startPluginWatch() {
+  if (typeof Pebble === 'undefined' || typeof Pebble.subscribeToSource !== 'function') {
+    return false;
+  }
+  pluginAvailable = true;
+  subscribeCalendarSource('');   // '' = preferred: plugin if present, else built-in
+  return true;
+}
+
+// Start the event sources once: the phone calendar source when available and
+// the ICS feeds when configured. With neither, keep the embedded sample for
+// offline dev.
+function startSources() {
+  if (sourcesStarted) return;
+  sourcesStarted = true;
+  var hasUrls = getIcsUrls().length > 0;
+  var hasPlugin = startPluginWatch();
+  if (hasUrls) {
+    loadIcsEvents();
+  } else if (!hasPlugin) {
+    console.log('No calendars configured; using embedded SAMPLE_ICS.');
+    icsEvents = ics.parseICS(SAMPLE_ICS);
+    rebuildEvents();
+  } else {
+    icsEvents = [];
+    rebuildEvents();
+  }
 }
 
 // --- last-sync summary + confirmation card ---------------------------------
@@ -253,11 +380,16 @@ function sendMonthSummary(year, month0) {
 }
 
 function respondForMonth(year, month0) {
-  if (cachedEvents) { sendMonthSummary(year, month0); return; }
-  loadEvents(function (err) {
-    if (err) { console.log('Load failed: ' + err); sendError(err); return; }
-    sendMonthSummary(year, month0);
-  });
+  lastView = { year: year, month: month0 };
+  startSources();
+  if (getIcsUrls().length > 0 && icsEvents === null) {
+    loadIcsEvents(function (err) {
+      if (err) { console.log('Load failed: ' + err); sendError(err); return; }
+      sendMonthSummary(year, month0);
+    });
+    return;
+  }
+  sendMonthSummary(year, month0);
 }
 
 // --- day detail / agenda ---------------------------------------------------
@@ -310,11 +442,15 @@ function sendDayEvents(year, month0, day) {
 }
 
 function respondForDay(year, month0, day) {
-  if (cachedEvents) { sendDayEvents(year, month0, day); return; }
-  loadEvents(function (err) {
-    if (err) { console.log('Load failed: ' + err); sendError(err); return; }
-    sendDayEvents(year, month0, day);
-  });
+  startSources();
+  if (getIcsUrls().length > 0 && icsEvents === null) {
+    loadIcsEvents(function (err) {
+      if (err) { console.log('Load failed: ' + err); sendError(err); return; }
+      sendDayEvents(year, month0, day);
+    });
+    return;
+  }
+  sendDayEvents(year, month0, day);
 }
 
 // Nearest day strictly in `dir` (+1/-1) from (y,m,d) that has >=1 event, within
@@ -343,11 +479,15 @@ function respondForAdj(y, m, d, dir) {
     }
     sendDayEvents(cand.getFullYear(), cand.getMonth(), cand.getDate());
   }
-  if (cachedEvents) { go(); return; }
-  loadEvents(function (err) {
-    if (err) { sendError(err); return; }
-    go();
-  });
+  startSources();
+  if (getIcsUrls().length > 0 && icsEvents === null) {
+    loadIcsEvents(function (err) {
+      if (err) { sendError(err); return; }
+      go();
+    });
+    return;
+  }
+  go();
 }
 
 // --- events ----------------------------------------------------------------
@@ -355,6 +495,7 @@ function respondForAdj(y, m, d, dir) {
 Pebble.addEventListener('ready', function () {
   console.log('PKJS ready.');
   sendSettings();   // make the watch's week-start match the saved config
+  startSources();
   var now = new Date();
   respondForMonth(now.getFullYear(), now.getMonth());
 });
@@ -372,9 +513,38 @@ Pebble.addEventListener('appmessage', function (e) {
 
 // --- settings page (CORS-safe; the page never fetches) ----------------------
 
+function getSourceName() {
+  if (sourceUuid === BUILT_IN_CALENDAR_UUID) return 'Built-in Calendar';
+  if (sourceUuid && typeof Pebble.enumeratePlugins === 'function') {
+    try {
+      var list = Pebble.enumeratePlugins();
+      for (var i = 0; list && i < list.length; i++) {
+        if (list[i] && list[i].uuid === sourceUuid && list[i].name) return list[i].name;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  return sourceUuid ? 'Calendar plugin' : '';
+}
+
+function getPluginInfoForConfig() {
+  var seen = {}, calendars = [];
+  for (var i = 0; i < pluginEvents.length; i++) {
+    var name = pluginEvents[i].calendar;
+    if (name && !seen[name]) { seen[name] = true; calendars.push(name); }
+  }
+  return {
+    available: pluginAvailable,
+    hasData: pluginHasData,
+    error: pluginLastError,
+    calendars: calendars,
+    sourceName: getSourceName(),
+    builtIn: sourceUuid === BUILT_IN_CALENDAR_UUID
+  };
+}
+
 Pebble.addEventListener('showConfiguration', function () {
   var settings = { icsUrls: getIcsUrls(), weekStart: getWeekStart(), accentColor: getAccent() };
-  var html = config.buildConfigPage(settings, getLastSync());
+  var html = config.buildConfigPage(settings, getLastSync(), getPluginInfoForConfig());
   console.log('showConfiguration: opening settings page (' + html.length + ' bytes).');
   Pebble.openURL('data:text/html,' + encodeURIComponent(html));
 });
@@ -393,10 +563,18 @@ Pebble.addEventListener('webviewclosed', function (e) {
               s.weekStart + ', accent=' + s.accentColor);
 
   sendSettings();        // push the new week start + accent to the watch immediately
-  cachedEvents = null;   // force a re-fetch from the (possibly new) URLs
-  loadEvents(function (err) {
-    if (err) { sendError(err); return; }
-    var now = new Date();
+  icsEvents = null;      // force a re-fetch from the (possibly new) URLs
+  var now = new Date();
+  if (getIcsUrls().length > 0) {
+    loadIcsEvents(function (err) {
+      if (err) { sendError(err); return; }
+      updateLastSync(true);   // show the confirmation card once after a save
+      sendMonthSummary(now.getFullYear(), now.getMonth());
+    });
+  } else {
+    icsEvents = pluginAvailable ? [] : ics.parseICS(SAMPLE_ICS);
+    rebuildEvents();
+    updateLastSync(true);
     sendMonthSummary(now.getFullYear(), now.getMonth());
-  }, true);              // sendCard = true -> show the confirmation card once
+  }
 });

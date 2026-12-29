@@ -20,6 +20,9 @@
     "capabilities": [
       "configurable"
     ],
+    "providers": {
+      "calendar": ["plugin"]
+    },
     "messageKeys": [
       "MsgType",
       "Year",
