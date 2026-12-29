@@ -154,7 +154,8 @@ static MonthInfo month_info(int year, int mon0) {
 // --- layout (shared by renderer and hit-test) ------------------------------
 
 typedef struct {
-  GRect area;
+  GRect title_rect;   // accent band holding the month + year
+  GRect area;         // horizontal extent and vertical bottom of the grid
   int cw, ch;
   int header_y, grid_top;
   int title_h, header_h;
@@ -164,25 +165,34 @@ typedef struct {
 static Layout compute_layout(GRect bounds, const MonthInfo *m) {
   Layout L;
 #if defined(PBL_ROUND)
-  // Fit a centred square inside the disc (inscribed square ~ diameter/sqrt(2))
-  // so no cell ever clips off-screen — a deliberate round layout.
-  const int side = bounds.size.w * 70 / 100;
-  L.area = GRect((bounds.size.w - side) / 2, (bounds.size.h - side) / 2, side, side);
-  L.title_h = 20;
-  L.header_h = 16;
-  L.num_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-  L.small_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  // Round (gabbro): pull the title up to the top of the disc and stretch the
+  // grid down toward the bottom edge. The outermost cells of the last row are
+  // allowed to clip slightly, which buys more room for every day cell.
+  const int w = bounds.size.w;
+  const int h = bounds.size.h;
+  L.title_h = h * 10 / 100;                // ~26px, fits the 24px title font
+  const int title_w = w * 65 / 100;        // ~169px, fits the top chord
+  L.title_rect = GRect((w - title_w) / 2, h * 4 / 100, title_w, L.title_h);
+  L.header_h = h * 6 / 100;                // ~16px
+  const int area_w = w * 76 / 100;         // ~198px, wider than the old 182px
+  const int area_x = (w - area_w) / 2;
+  const int grid_bottom = h * 92 / 100;    // stretch nearly to the bottom
+  L.area = GRect(area_x, 0, area_w, grid_bottom);
+  L.num_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  L.small_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
 #else
   L.area = grect_inset(bounds, GEdgeInsets(2));
   L.title_h = 26;
   L.header_h = 18;
+  L.title_rect = GRect(L.area.origin.x, L.area.origin.y, L.area.size.w, L.title_h);
   L.num_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
   L.small_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
 #endif
   L.cw = L.area.size.w / 7;
-  L.header_y = L.area.origin.y + L.title_h;
+  L.header_y = L.title_rect.origin.y + L.title_h;
   L.grid_top = L.header_y + L.header_h;
   int grid_h = (L.area.origin.y + L.area.size.h) - L.grid_top;
+  if (grid_h < 1) grid_h = 1;
   L.ch = grid_h / m->weeks;
   return L;
 }
@@ -201,7 +211,7 @@ static void grid_update_proc(Layer *layer, GContext *ctx) {
   // Title bar: an accent-filled band with the month/year in white.
   char title[24];
   snprintf(title, sizeof(title), "%s %d", MONTH_NAMES[m.mon0], m.year);
-  GRect title_bar = GRect(L.area.origin.x, L.area.origin.y, L.area.size.w, L.title_h);
+  GRect title_bar = L.title_rect;
   graphics_context_set_fill_color(ctx, s_accent);
   graphics_fill_rect(ctx, title_bar, 4, GCornersAll);
   graphics_context_set_text_color(ctx, GColorWhite);
