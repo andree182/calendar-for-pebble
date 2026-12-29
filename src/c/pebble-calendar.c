@@ -817,6 +817,27 @@ static void inbox_dropped(AppMessageResult reason, void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Inbox dropped: %d", reason);
 }
 
+// --- app glance (launcher subtitle) ----------------------------------------
+
+static void glance_reload_callback(AppGlanceReloadSession *session, size_t limit,
+                                   void *context) {
+  (void)limit; (void)context;
+  time_t now = time(NULL);
+  struct tm *t = localtime(&now);
+  char date[32];
+  strftime(date, sizeof(date), "%a, %b %d", t);
+  AppGlanceSlice slice = {
+    .layout.icon = APP_GLANCE_SLICE_DEFAULT_ICON,
+    .layout.subtitle_template_string = date,
+    .expiration_time = APP_GLANCE_SLICE_NO_EXPIRATION,
+  };
+  app_glance_add_slice(session, slice);
+}
+
+static void update_glance(void) {
+  app_glance_reload(glance_reload_callback, NULL);
+}
+
 // --- month window lifecycle ------------------------------------------------
 
 static void month_window_load(Window *window) {
@@ -833,6 +854,7 @@ static void month_window_load(Window *window) {
 static void month_window_unload(Window *window) {
   touch_service_unsubscribe();
   layer_destroy(s_grid_layer);
+  update_glance();   // refresh the launcher subtitle with today's date
 }
 
 // --- app lifecycle ---------------------------------------------------------
@@ -869,6 +891,7 @@ static void init(void) {
     .unload = month_window_unload,
   });
   window_stack_push(s_month_window, true);
+  update_glance();   // show the date as the launcher subtitle
 
   request_month();
 }
