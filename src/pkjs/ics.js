@@ -338,7 +338,8 @@ function expandOne(ev, winStart, winEnd, out) {
 function monthSummary(instances, year, month0) {
   var dim = new Date(year, month0 + 1, 0).getDate();
   var counts = [];
-  for (var i = 0; i < dim; i++) counts.push(0);
+  var allDay = [];
+  for (var i = 0; i < dim; i++) { counts.push(0); allDay.push(0); }
 
   for (var k = 0; k < instances.length; k++) {
     var inst = instances[k];
@@ -350,11 +351,14 @@ function monthSummary(instances, year, month0) {
 
     var day = first, span = 0;
     while (day <= last && span++ < MAX_SPAN_DAYS) {
-      if (day.getFullYear() === year && day.getMonth() === month0) counts[day.getDate() - 1]++;
+      if (day.getFullYear() === year && day.getMonth() === month0) {
+        counts[day.getDate() - 1]++;
+        if (inst.allDay) allDay[day.getDate() - 1]++;
+      }
       day = addDays(day, 1);
     }
   }
-  return { year: year, month: month0, counts: counts };
+  return { year: year, month: month0, counts: counts, allDay: allDay };
 }
 
 if (typeof module !== 'undefined' && module.exports) {

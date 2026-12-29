@@ -60,6 +60,8 @@ sum.counts.forEach(function (c, i) { if (c) nonZero[i + 1] = c; });
 var expected = { 1: 1, 5: 1, 8: 1, 12: 1, 22: 1, 29: 1 };
 assert(JSON.stringify(nonZero) === JSON.stringify(expected),
        'month summary counts correct (got ' + JSON.stringify(nonZero) + ')');
+assert(sum.allDay[11] === 1, 'all-day event flagged on its day');
+assert(sum.allDay[0] === 0, 'timed event is not flagged all-day');
 
 // COUNT + INTERVAL daily expansion sanity.
 var daily = ics.parseICS([

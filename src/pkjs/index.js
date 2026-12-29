@@ -373,7 +373,8 @@ function sendMonthSummary(year, month0) {
     MsgType: MSG_MONTH_SUMMARY,
     Year: year,
     Month: month0,
-    DayCounts: summary.counts
+    DayCounts: summary.counts,
+    DayAllDay: summary.allDay
   }, function () {}, function (e) {
     console.log('Failed to send month summary: ' + JSON.stringify(e));
   });

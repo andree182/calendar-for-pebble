@@ -29,6 +29,7 @@
       "Month",
       "Day",
       "DayCounts",
+      "DayAllDay",
       "DayEvents",
       "ErrMsg",
       "WeekStart",

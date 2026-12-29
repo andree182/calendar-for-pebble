@@ -57,6 +57,8 @@ typedef struct {
 
 // Per-day event counts for the displayed month, pushed by PKJS (index = day-1).
 static uint8_t s_day_counts[31];
+// Per-day all-day flag, pushed beside the counts (index = day-1).
+static uint8_t s_day_allday[31];
 
 // AppMessage protocol (mirrors src/pkjs/index.js).
 #define MSG_REQUEST_MONTH 1   // watch -> JS
@@ -199,6 +201,28 @@ static Layout compute_layout(GRect bounds, const MonthInfo *m) {
 
 // --- rendering -------------------------------------------------------------
 
+#define DOT_RADIUS    2
+#define DOT_DIAMETER  (DOT_RADIUS * 2 + 1)   // filled circle radius 2 draws 5px
+#define DOT_SPACING   6
+#define MAX_DOTS      4
+// Width of four dots from left edge to right edge: matches the all-day line.
+#define DOT_ROW_SPAN  ((MAX_DOTS - 1) * DOT_SPACING + DOT_DIAMETER)
+
+static void draw_solid_indicator(GContext *ctx, int cx, int cy) {
+  // Four-dot-wide pill, exactly as tall and wide as four dots.
+  graphics_fill_rect(ctx, GRect(cx - DOT_ROW_SPAN / 2, cy - DOT_DIAMETER / 2,
+                                DOT_ROW_SPAN, DOT_DIAMETER), DOT_RADIUS, GCornersAll);
+}
+
+static void draw_timed_indicator(GContext *ctx, int cx, int cy, int count) {
+  if (count <= 0) return;
+  if (count > MAX_DOTS) count = MAX_DOTS;
+  const int start_x = cx - ((count - 1) * DOT_SPACING) / 2;
+  for (int k = 0; k < count; k++) {
+    graphics_fill_circle(ctx, GPoint(start_x + k * DOT_SPACING, cy), DOT_RADIUS);
+  }
+}
+
 static void grid_update_proc(Layer *layer, GContext *ctx) {
   const GRect bounds = layer_get_bounds(layer);
   const MonthInfo m = month_info(s_view_year, s_view_mon0);
@@ -237,8 +261,11 @@ static void grid_update_proc(Layer *layer, GContext *ctx) {
     const bool is_today = (d == m.today);
 
     if (is_today) {
+      GRect today_box = grect_inset(cell, GEdgeInsets(1));
+      today_box.size.w += 1;     // centre the odd-width indicator row inside the box
+      today_box.origin.y += 2;   // balance the highlight around the bottom indicator row
       graphics_context_set_fill_color(ctx, s_accent);
-      graphics_fill_rect(ctx, grect_inset(cell, GEdgeInsets(1)), 4, GCornersAll);
+      graphics_fill_rect(ctx, today_box, 4, GCornersAll);
       graphics_context_set_text_color(ctx, GColorWhite);
     } else {
       graphics_context_set_text_color(ctx, GColorBlack);
@@ -250,9 +277,27 @@ static void grid_update_proc(Layer *layer, GContext *ctx) {
                        GRect(cell.origin.x, cell.origin.y - 2, cell.size.w, L.ch - 6),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
-    if (show_dots && s_day_counts[d - 1] > 0) {
-      graphics_context_set_fill_color(ctx, is_today ? GColorWhite : s_accent);
-      graphics_fill_circle(ctx, GPoint(cell.origin.x + L.cw / 2, cell.origin.y + L.ch - 5), 2);
+    if (show_dots) {
+      const int all_day = s_day_allday[d - 1];
+      int timed = (int)s_day_counts[d - 1] - all_day;
+      if (timed < 0) timed = 0;
+      if (all_day > 0 || timed > 0) {
+        const int cx = cell.origin.x + L.cw / 2;
+        // Keep at least 1px inside the focused-day highlight so the white
+        // indicator never merges with the white page background.
+        const int bottom_y = cell.origin.y + L.ch - 5;
+        const int top_y = bottom_y - 6;
+        graphics_context_set_fill_color(ctx, is_today ? GColorWhite : s_accent);
+        if (all_day > 0 && timed > 0) {
+          // Both kinds: timed dots above, all-day line below.
+          draw_timed_indicator(ctx, cx, top_y, timed);
+          draw_solid_indicator(ctx, cx, bottom_y);
+        } else if (all_day > 0) {
+          draw_solid_indicator(ctx, cx, bottom_y);
+        } else {
+          draw_timed_indicator(ctx, cx, bottom_y, timed);
+        }
+      }
     }
   }
 
@@ -683,6 +728,14 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
     uint16_t n = cnt_t->length;
     if (n > sizeof(s_day_counts)) n = sizeof(s_day_counts);
     memcpy(s_day_counts, cnt_t->value->data, n);
+
+    memset(s_day_allday, 0, sizeof(s_day_allday));
+    Tuple *ad_t = dict_find(iter, MESSAGE_KEY_DayAllDay);
+    if (ad_t) {
+      uint16_t an = ad_t->length;
+      if (an > sizeof(s_day_allday)) an = sizeof(s_day_allday);
+      memcpy(s_day_allday, ad_t->value->data, an);
+    }
 
     APP_LOG(APP_LOG_LEVEL_INFO, "Summary received: %d/%d (%u days)",
             s_summary_mon0 + 1, s_summary_year, n);
